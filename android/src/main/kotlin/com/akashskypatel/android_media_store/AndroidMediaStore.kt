@@ -1,18 +1,16 @@
 /*
- * MIT License
- * 
- * Copyright (c) 2026 Akash Patel
- * 
+ * Copyright (c) 2024 Akash Patel
+ *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
  * in the Software without restriction, including without limitation the rights
  * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  * copies of the Software, and to permit persons to whom the Software is
  * furnished to do so, subject to the following conditions:
- * 
+ *
  * The above copyright notice and this permission notice shall be included in all
  * copies or substantial portions of the Software.
- * 
+ *
  * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,57 +23,66 @@
 package com.akashskypatel.android_media_store
 
 import android.app.Activity
-import android.app.PendingIntent
-import android.app.RecoverableSecurityException
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
+import android.content.IntentSender
+import android.database.Cursor
 import android.net.Uri
 import android.os.Build
+import android.os.Build.VERSION_CODES.LOLLIPOP
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
-import androidx.core.content.FileProvider
-import android.util.Log
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
-import java.io.ByteArrayOutputStream
-import java.net.URLConnection
 
-@RequiresApi(Build.VERSION_CODES.LOLLIPOP)
+@RequiresApi(LOLLIPOP)
 class AndroidMediaStore(private val activity: Activity) {
+
     companion object {
         private const val TAG = "AndroidMediaStore"
         private const val CONTENT_URI_PREFIX = "content://"
-        private val DIRECTORY_COLLECTION_21 = mapOf(
-            Environment.DIRECTORY_MUSIC to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_PODCASTS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_RINGTONES to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_ALARMS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_NOTIFICATIONS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_PICTURES to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_MOVIES to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_DCIM to MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-        )
+        private const val DIR_RECORDINGS = "Recordings"
+        private const val DIR_SCREENSHOTS = "Screenshots"
+        private const val DIR_AUDIOBOOKS = "Audiobooks"
 
-        @RequiresApi(Build.VERSION_CODES.S)
-        private val DIRECTORY_COLLECTION_31 = mapOf(
-            Environment.DIRECTORY_DOCUMENTS to MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
-            Environment.DIRECTORY_DOWNLOADS to MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_AUDIOBOOKS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_SCREENSHOTS to MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_RECORDINGS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        )
-        private val DIRECTORY_COLLECTION
-            get(): Map<String, Uri> {
-                return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    DIRECTORY_COLLECTION_21 + DIRECTORY_COLLECTION_31
-                } else {
-                    DIRECTORY_COLLECTION_21
-                }
+        private val DIRECTORY_COLLECTION_21: Map<String, Uri> by lazy {
+            val baseDirs = mutableMapOf(
+                Environment.DIRECTORY_MUSIC to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_PODCASTS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_RINGTONES to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_ALARMS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_NOTIFICATIONS to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_PICTURES to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_MOVIES to MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_DCIM to MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            )
+            baseDirs
+        }
+
+        val DIRECTORY_COLLECTION: Map<String, Uri> by lazy {
+            val baseDirs = DIRECTORY_COLLECTION_21.toMutableMap()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                baseDirs[Environment.DIRECTORY_DOCUMENTS] =
+                    MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                baseDirs[Environment.DIRECTORY_DOWNLOADS] =
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                baseDirs[DIR_AUDIOBOOKS] =
+                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                baseDirs[DIR_SCREENSHOTS] =
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                baseDirs[DIR_RECORDINGS] =
+                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
             }
+            baseDirs
+        }
 
         private val MEDIA_DIRECTORIES: Map<String, String> by lazy {
             val baseDirs = mutableMapOf(
@@ -88,21 +95,19 @@ class AndroidMediaStore(private val activity: Activity) {
                 Environment.DIRECTORY_MOVIES to "Movies/",
                 Environment.DIRECTORY_DOWNLOADS to "Download/",
                 Environment.DIRECTORY_DCIM to "DCIM/",
-                Environment.DIRECTORY_DOCUMENTS to "Documents/"
+                Environment.DIRECTORY_DOCUMENTS to "Documents/",
+                DIR_SCREENSHOTS to "Pictures/Screenshots/"
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                baseDirs[Environment.DIRECTORY_AUDIOBOOKS] = "Audiobooks/"
-                baseDirs[Environment.DIRECTORY_SCREENSHOTS] = "Pictures/Screenshots/"
-                baseDirs[Environment.DIRECTORY_RECORDINGS] = "Recordings/"
+                baseDirs[DIR_AUDIOBOOKS] = "$DIR_AUDIOBOOKS/"
+                baseDirs[DIR_SCREENSHOTS] = "$DIR_SCREENSHOTS/"
+                baseDirs[DIR_RECORDINGS] = "$DIR_RECORDINGS/"
             }
             baseDirs
         }
     }
 
-    // Dynamic Request Codes to handle concurrent requests
     private var nextRequestCode = 10000
-
-    // Operation Maps (RequestCode -> Operation)
     private val pendingWrites = mutableMapOf<Int, WriteOperation>()
     private val pendingDeletes = mutableMapOf<Int, DeleteOperation>()
 
@@ -115,7 +120,7 @@ class AndroidMediaStore(private val activity: Activity) {
     data class WriteOperation(
         val requestId: String,
         val destinationUri: Uri,
-        val tempFile: File? = null,
+        val data: ByteArray? = null,
         val sourceUri: Uri? = null
     )
 
@@ -124,172 +129,227 @@ class AndroidMediaStore(private val activity: Activity) {
         val uri: Uri
     )
 
-    // ─────────────────────────────
-    // PUBLIC API METHODS
-    // ─────────────────────────────
-    fun isInitialized(): Boolean = true
+    fun isInitialized(): Boolean {
+        return true
+    }
 
     fun pathToUri(context: Context, path: String, mimeType: String? = null): Uri? {
+        val file = File(path)
+        if (!file.exists()) {
+            Log.e(TAG, "File does not exist: $path")
+            return null
+        }
+
         val projection = arrayOf(MediaStore.MediaColumns._ID)
-        if (path.lowercase().startsWith(CONTENT_URI_PREFIX.lowercase())) {
-            context.contentResolver.query(Uri.parse(path), projection, null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) return Uri.parse(path)
-                }
-        } else {
-            val file = File(path)
-            if (!file.exists()) return null
+        val selection = "${MediaStore.MediaColumns.DATA} = ?"
+        val selectionArgs = arrayOf(file.absolutePath)
 
-            val resolvedMime = mimeType ?: getMimeTypeFromFile(context, file)
-            val collection = getCollectionForMimeType(resolvedMime)
-            val selection = "${MediaStore.MediaColumns.DATA}=?"
-            val selectionArgs = arrayOf(file.absolutePath)
+        val uriList = mutableListOf<Uri>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            uriList.add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+        }
+        uriList.add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        uriList.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        uriList.add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        uriList.add(MediaStore.Files.getContentUri("external"))
 
-            context.contentResolver.query(collection, projection, selection, selectionArgs, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
-                        return Uri.withAppendedPath(collection, id.toString())
-                    }
-                }
-            val fileProviderAuthority = "${context.packageName}.fileprovider"
-            return try {
-                FileProvider.getUriForFile(context, fileProviderAuthority, file)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error getting uri: ${e.message}", e)
+        for (contentUri in uriList) {
+            val cursor: Cursor? = context.contentResolver.query(
+                contentUri,
+                projection,
+                selection,
+                selectionArgs,
                 null
+            )
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val idColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val id = it.getLong(idColumn)
+                    return ContentUris.withAppendedId(contentUri, id)
+                }
             }
         }
+
+        Log.e(TAG, "Failed to resolve path to URI: $path")
         return null
     }
 
     fun uriToPath(context: Context, uri: Uri): String? {
-        return try {
-            val fileProviderAuthority = "${context.packageName}.fileprovider"
-            if (uri.scheme == "file") {
-                return uri.path
-            } else if (uri.authority?.lowercase() == fileProviderAuthority.lowercase()) {
-                val pathSegments = uri.pathSegments
-                return if (pathSegments.isNotEmpty()) {
-                    when (pathSegments[0]) {
-                        "internal_files" -> File(context.filesDir, pathSegments.drop(1).joinToString("/")).absolutePath
-                        "external_files" -> context.getExternalFilesDir(null)?.let { File(it, pathSegments.drop(1).joinToString("/")).absolutePath }
-                        "cache" -> File(context.cacheDir, pathSegments.drop(1).joinToString("/")).absolutePath
-                        "external_cache" -> context.externalCacheDir?.let { File(it, pathSegments.drop(1).joinToString("/")).absolutePath }
-                        else -> File(context.filesDir, pathSegments.joinToString("/")).absolutePath
+        val projection = arrayOf(MediaStore.MediaColumns.DATA)
+
+        try {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                val docId = DocumentsContract.getDocumentId(uri)
+                if (uri.authority == "com.android.providers.downloads.documents") {
+                    val contentUri = ContentUris.withAppendedId(
+                        Uri.parse("content://downloads/public_downloads"),
+                        docId.toLong()
+                    )
+                    return getDataColumn(context, contentUri, null, null)
+                } else if (uri.authority == "com.android.providers.media.documents") {
+                    val split =
+                        docId.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
+                    val type = split[0]
+                    val contentUri: Uri? = when (type) {
+                        "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        else -> null
                     }
-                } else null
-            } else if (uri.authority?.lowercase() == "media") {
-                val projection = arrayOf(MediaStore.MediaColumns.DATA)
-                context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        return cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA))
-                    }
+                    val selection = "_id=?"
+                    val selectionArgs = arrayOf(split[1])
+                    return getDataColumn(context, contentUri, selection, selectionArgs)
                 }
-            } else if (uri.authority == "com.android.externalStorage.documents") {
-                return parseDocumentUri(uri)
+            } else if ("content".equals(uri.scheme, ignoreCase = true)) {
+                return getDataColumn(context, uri, null, null)
+            } else if ("file".equals(uri.scheme, ignoreCase = true)) {
+                return uri.path
             }
-            null
         } catch (e: Exception) {
-            Log.e(TAG, "Error converting URI to path: ${e.message}", e)
-            null
+            Log.e(TAG, "Failed to resolve URI to path: $uri", e)
         }
+
+        return null
+    }
+
+    private fun getDataColumn(
+        context: Context,
+        uri: Uri?,
+        selection: String?,
+        selectionArgs: Array<String>?
+    ): String? {
+        var cursor: Cursor? = null
+        val column = MediaStore.MediaColumns.DATA
+        val projection = arrayOf(column)
+
+        try {
+            cursor = uri?.let {
+                context.contentResolver.query(
+                    it, projection, selection, selectionArgs, null
+                )
+            }
+            if (cursor != null && cursor.moveToFirst()) {
+                val index = cursor.getColumnIndexOrThrow(column)
+                return cursor.getString(index)
+            }
+        } finally {
+            cursor?.close()
+        }
+        return null
     }
 
     fun editMediaFile(
         context: Context,
         requestId: String,
         pathOrUri: String,
-        data: ByteArray,
+        data: ByteArray
     ): Any? {
-        return runCatching {
-            val uri = resolveUriFromString(context, pathOrUri) ?: return null
-            try {
-                context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(data) }
-                clearPending(context, uri)
-                uri
-            } catch (e: SecurityException) {
-                handleSecurityExceptionForWrite(context, e, requestId, uri, data = data)
-                "PENDING_AUTH"
+        val uri = resolveUriFromString(context, pathOrUri) ?: return null
+
+        return try {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { outputStream ->
+                outputStream.write(data)
             }
-        }.getOrElse { e ->
-            Log.e(TAG, "Failed to edit media file at $pathOrUri: ${e.message}", e)
+            clearPending(context, uri)
+            true
+        } catch (securityException: SecurityException) {
+            handleSecurityExceptionForWrite(
+                context,
+                securityException,
+                requestId,
+                uri,
+                data = data
+            )
+            "PENDING_AUTH"
+        } catch (e: IOException) {
+            Log.e(TAG, "Error editing media file: ${e.message}", e)
             null
         }
     }
 
     fun getReadableMediaFilePath(context: Context, pathOrUri: String): String? {
-        return runCatching {
-            val uri = resolveUriFromString(context, pathOrUri) ?: return pathOrUri
-
-            if (uri.scheme == "file") {
-                return uri.path ?: pathOrUri
+        val uri = resolveUriFromString(context, pathOrUri) ?: return null
+        var cursor: Cursor? = null
+        try {
+            val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
+            cursor = context.contentResolver.query(uri, projection, null, null, null)
+            val displayName = if (cursor != null && cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                cursor.getString(nameIndex)
+            } else {
+                "temp_file_${System.currentTimeMillis()}"
             }
 
-            val tempFile = File(context.cacheDir, "media_cache_${System.currentTimeMillis()}")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output ->
-                    input.copyTo(output)
+            val tempFile = File(context.cacheDir, displayName)
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                FileOutputStream(tempFile).use { outputStream ->
+                    inputStream.copyTo(outputStream)
                 }
-            } ?: throw IOException("Failed to open input stream for $uri")
-
-            tempFile.absolutePath
-
-        }.onFailure { e ->
-            Log.e(TAG, "Error resolving readable file path for $pathOrUri: ${e.message}", e as Exception)
-        }.getOrNull()
+            }
+            return tempFile.absolutePath
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to copy media file to cache: ${e.message}", e)
+            return null
+        } finally {
+            cursor?.close()
+        }
     }
 
-    fun readMediaFile(context: Context, pathOrUri: String, maxLimitBytes: Int = 1024 * 1024): ByteArray {
-        val uri = resolveUriFromString(context, pathOrUri)
-        val inputStream = uri?.let { context.contentResolver.openInputStream(it) }
-            ?: File(pathOrUri).inputStream()
+    fun readMediaFile(
+        context: Context,
+        pathOrUri: String,
+        maxLimitBytes: Int = 1024 * 1024
+    ): ByteArray? {
+        val uri = resolveUriFromString(context, pathOrUri) ?: return null
+        val path = uriToPath(context, uri)
+        val file = if (path != null) File(path) else null
 
-        inputStream.use { input ->
-            val buffer = ByteArrayOutputStream()
-            val chunk = ByteArray(8192)
-            var totalRead = 0
-            var bytesRead: Int
-
-            while (input.read(chunk).also { bytesRead = it } != -1) {
-                totalRead += bytesRead
-                if (totalRead > maxLimitBytes) {
-                    throw IOException("FILE_TOO_LARGE: File exceeds the ${maxLimitBytes / 1024 / 1024}MB limit for direct byte reading.")
+        return if (file != null && file.exists()) {
+            file.readBytes()
+        } else {
+            try {
+                context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                    inputStream.readBytes()
                 }
-                buffer.write(chunk, 0, bytesRead)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to read media file using ContentResolver: ${e.message}", e)
+                null
             }
-            return buffer.toByteArray()
         }
     }
 
     fun deleteMediaFile(context: Context, requestId: String, identifier: String): Any? {
-        val uri = resolveUriFromString(context, identifier) ?: return false
+        val uri = resolveUriFromString(context, identifier) ?: return null
         return try {
-            val deleted = context.contentResolver.delete(uri, null, null) > 0
-            if (!deleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                createDeleteRequest(context, requestId, uri)
-                return "PENDING_AUTH"
+            val rowsDeleted = context.contentResolver.delete(uri, null, null)
+            if (rowsDeleted > 0) {
+                Log.i(TAG, "File deleted successfully: $uri")
+                true
+            } else {
+                Log.e(TAG, "Failed to delete file: $uri")
+                false
             }
-            true // Handled or queued
-        } catch (e: SecurityException) {
+        } catch (securityException: SecurityException) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                createDeleteRequest(context, requestId, uri)
-                return "PENDING_AUTH"
-            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                val rse = e as? RecoverableSecurityException
-                if (rse != null) {
-                    val requestCode = nextRequestCode++
-                    pendingDeletes[requestCode] = DeleteOperation(requestId, uri)
-                    activity.startIntentSenderForResult(
-                        rse.userAction.actionIntent.intentSender,
-                        requestCode, null, 0, 0, 0, null
-                    )
-                    return "PENDING_AUTH"
-                } else false
-            } else false
+                val pendingIntent =
+                    MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+                pendingDeletes[nextRequestCode] = DeleteOperation(requestId, uri)
+                activity.startIntentSenderForResult(
+                    pendingIntent.intentSender,
+                    nextRequestCode++,
+                    null,
+                    0,
+                    0,
+                    0
+                )
+                "PENDING_AUTH"
+            } else {
+                Log.e(TAG, "Failed to delete file due to SecurityException", securityException)
+                null
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to delete: ${e.message}", e)
-            false
+            Log.e(TAG, "Unexpected error deleting file: ${e.message}", e)
+            null
         }
     }
 
@@ -301,39 +361,44 @@ class AndroidMediaStore(private val activity: Activity) {
         data: ByteArray,
         mimeType: String? = null
     ): Any? {
-        return runCatching {
-            val mime = mimeType ?: getMimeTypeFromBytes(data)
-            val relative = relativePath?.let { validateRelativePath(it) }
-            
-            if (relative != null && mime != null) {
-                val collection = getCollectionForMimeType(mime)
-                var adjustedRelative = relative
-                if (collection == MediaStore.Downloads.EXTERNAL_CONTENT_URI &&
-                    !adjustedRelative.startsWith(Environment.DIRECTORY_DOWNLOADS)
-                ) {
-                    adjustedRelative = "${Environment.DIRECTORY_DOWNLOADS}/$adjustedRelative"
-                }
+        val mime: String = mimeType ?: getMimeTypeFromBytes(data) ?: "*/*"
+        var relative = relativePath?.let { validateRelativePath(it) }
+            ?: getRelativeForMimeType(mime)
 
-                val uri = findOrCreateMediaStoreEntry(context, null, MediaDetails(displayName, mime, adjustedRelative))
-                if (uri != null) {
-                    try {
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(data) }
-                        clearPending(context, uri)
-                        uri
-                    } catch (e: SecurityException) {
-                        handleSecurityExceptionForWrite(context, e, requestId, uri, data = data)
-                        "PENDING_AUTH"
-                    }
-                } else {
-                    Log.e(TAG, "Failed to create media entry at $adjustedRelative: $displayName, $mimeType")
-                    null
-                }
-            } else {
-                Log.e(TAG, "Failed to create media file: Invalid relativePath or mimeType")
-                null
+        val collectionForMime = getCollectionForMimeType(mime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            collectionForMime == MediaStore.Downloads.EXTERNAL_CONTENT_URI &&
+            !relative.startsWith("Download")
+        ) {
+            relative = "Download/$relative"
+        }
+
+        val destinationUri = findOrCreateMediaStoreEntry(
+            context,
+            null,
+            MediaDetails(displayName, mime, relative)
+        ) ?: run {
+            Log.e(TAG, "Failed to create destination MediaStore entry.")
+            return null
+        }
+
+        return try {
+            context.contentResolver.openOutputStream(destinationUri, "wt")?.use { outputStream ->
+                outputStream.write(data)
             }
-        }.getOrElse { e ->
-            Log.e(TAG, "Error creating media file: ${e.message}", e)
+            clearPending(context, destinationUri)
+            destinationUri
+        } catch (securityException: SecurityException) {
+            handleSecurityExceptionForWrite(
+                context,
+                securityException,
+                requestId,
+                destinationUri,
+                data = data
+            )
+            "PENDING_AUTH"
+        } catch (e: IOException) {
+            Log.e(TAG, "Error writing data to MediaStore entry: ${e.message}", e)
             null
         }
     }
@@ -345,34 +410,17 @@ class AndroidMediaStore(private val activity: Activity) {
         data: ByteArray,
         mimeType: String? = null
     ): Any? {
-        return runCatching {
-            val mime = mimeType ?: getMimeTypeFromBytes(data)
-            var relativePath = mime?.let { getRelativeForMimeType(mime) }
+        val mime: String = mimeType ?: getMimeTypeFromBytes(data) ?: "*/*"
+        val relativePath: String = getRelativeForMimeType(mime)
 
-            if (mime != null && relativePath != null) {
-                val collection = getCollectionForMimeType(mime)
-                if (collection == MediaStore.Downloads.EXTERNAL_CONTENT_URI &&
-                    !relativePath.startsWith(Environment.DIRECTORY_DOWNLOADS)
-                ) {
-                    relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$relativePath"
-                }
-
-                val uri = findOrCreateMediaStoreEntry(context, null, MediaDetails(displayName, mime, relativePath))
-                if (uri != null) {
-                    try {
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(data) }
-                        clearPending(context, uri)
-                        uri
-                    } catch (e: SecurityException) {
-                        handleSecurityExceptionForWrite(context, e, requestId, uri, data = data)
-                        "PENDING_AUTH"
-                    }
-                } else null
-            } else null
-        }.getOrElse { e ->
-            Log.e(TAG, "Error creating media file: ${e.message}", e)
-            null
-        }
+        return createMediaFileAtRelative(
+            context,
+            requestId,
+            displayName,
+            relativePath,
+            data,
+            mime
+        )
     }
 
     fun copyMediaFileToRelative(
@@ -385,34 +433,62 @@ class AndroidMediaStore(private val activity: Activity) {
     ): Any? {
         return runCatching {
             val sourceUri = resolveUriFromString(context, sourcePathOrUri)
-            val mime = mimeType ?: sourceUri?.let { context.contentResolver.getType(it) } ?: getMimeTypeFromFile(context, File(sourcePathOrUri))
-            var relative = relativePath?.let { validateRelativePath(it) } ?: mime?.let { getRelativeForMimeType(it) }
+            val mime: String = mimeType
+                ?: sourceUri?.let { context.contentResolver.getType(it) }
+                ?: getMimeTypeFromFile(context, File(sourcePathOrUri))
+                ?: "*/*"
 
-            if (relative != null && mime != null) {
-                val collection = getCollectionForMimeType(mime)
-                if (collection == MediaStore.Downloads.EXTERNAL_CONTENT_URI && !relative.startsWith(Environment.DIRECTORY_DOWNLOADS)) {
-                    relative = "${Environment.DIRECTORY_DOWNLOADS}/$relative"
-                }
+            var relative = relativePath?.let { validateRelativePath(it) }
+                ?: getRelativeForMimeType(mime)
+
+            val collectionForMime = getCollectionForMimeType(mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                collectionForMime == MediaStore.Downloads.EXTERNAL_CONTENT_URI &&
+                !relative.startsWith("Download")
+            ) {
+                relative = "Download/$relative"
             }
 
-            if (relative == null || sourceUri == null || mime == null) return@runCatching null
+            if (sourceUri == null) {
+                Log.e(TAG, "Source URI is null.")
+                return@runCatching null
+            }
 
-            val destinationUri = findOrCreateMediaStoreEntry(context, null, MediaDetails(displayName, mime, relative)) ?: return@runCatching null
+            val destinationUri = findOrCreateMediaStoreEntry(
+                context,
+                null,
+                MediaDetails(displayName, mime, relative)
+            ) ?: run {
+                Log.e(TAG, "Failed to create destination MediaStore entry.")
+                return@runCatching null
+            }
 
             try {
-                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                val isCopied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
                     context.contentResolver.openOutputStream(destinationUri, "wt")?.use { output ->
                         input.copyTo(output)
-                    } ?: throw IOException("Failed to open output stream")
-                } ?: throw IOException("Failed to open input stream")
+                        true
+                    } ?: false
+                } ?: false
+
+                if (!isCopied) {
+                    throw IOException("Could not copy streams to destination.")
+                }
+
                 clearPending(context, destinationUri)
-                return@runCatching destinationUri
-            } catch (e: SecurityException) {
-                handleSecurityExceptionForWrite(context, e, requestId, destinationUri, sourceUri = sourceUri)
+                destinationUri
+            } catch (securityException: SecurityException) {
+                handleSecurityExceptionForWrite(
+                    context,
+                    securityException,
+                    requestId,
+                    destinationUri,
+                    sourceUri = sourceUri
+                )
                 "PENDING_AUTH"
             }
-        }.getOrElse { e ->
-            Log.e(TAG, "Error copying media file: ${e.message}", e)
+        }.getOrElse { error ->
+            Log.e(TAG, "Error copying media file: ${error.message}", error)
             null
         }
     }
@@ -424,203 +500,206 @@ class AndroidMediaStore(private val activity: Activity) {
         fromPathOrUri: String,
         mimeType: String? = null
     ): Any? {
-        return runCatching {
-            val toUri = resolveUriFromString(context, toPathOrUri)
-            val fromUri = resolveUriFromString(context, fromPathOrUri)
-            val collection = getStorageCollection(context, toUri.toString())
-            if (toUri == null || fromUri == null || collection == null) return null
+        val sourceUri = resolveUriFromString(context, fromPathOrUri) ?: return null
+        val destinationUri = findOrCreateMediaStoreEntry(context, toPathOrUri) ?: return null
 
-            val destinationUri = findOrCreateMediaStoreEntry(context, toUri.toString()) ?: return@runCatching null
+        return try {
+            val isCopied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                context.contentResolver.openOutputStream(destinationUri, "wt")?.use { output ->
+                    input.copyTo(output)
+                    true
+                } ?: false
+            } ?: false
 
-            try {
-                context.contentResolver.openInputStream(fromUri)?.use { input ->
-                    context.contentResolver.openOutputStream(destinationUri, "wt")?.use { output ->
-                        input.copyTo(output)
-                    } ?: throw IOException("Failed to open output stream")
-                } ?: throw IOException("Failed to open input stream")
-                clearPending(context, destinationUri)
-                return@runCatching destinationUri
-            } catch (e: SecurityException) {
-                handleSecurityExceptionForWrite(context, e, requestId, destinationUri, sourceUri = fromUri)
-                "PENDING_AUTH"
+            if (!isCopied) {
+                throw IOException("Could not copy streams to destination.")
             }
-        }.getOrElse { e ->
+
+            clearPending(context, destinationUri)
+            destinationUri
+        } catch (securityException: SecurityException) {
+            handleSecurityExceptionForWrite(
+                context,
+                securityException,
+                requestId,
+                destinationUri,
+                sourceUri = sourceUri
+            )
+            "PENDING_AUTH"
+        } catch (e: IOException) {
             Log.e(TAG, "Error copying media file: ${e.message}", e)
             null
         }
     }
-
-    // ────────────────────────────────────────────────
-    // CONCURRENCY & RESULT HELPERS
-    // ────────────────────────────────────────────────
 
     fun isPendingWrite(requestCode: Int): Boolean = pendingWrites.containsKey(requestCode)
     fun isPendingDelete(requestCode: Int): Boolean = pendingDeletes.containsKey(requestCode)
 
     fun executePendingWriteOperation(requestCode: Int): Pair<String, Uri?>? {
         val operation = pendingWrites.remove(requestCode) ?: return null
-        var finalUri: Uri? = operation.destinationUri
-        
-        runCatching {
-            when {
-                operation.tempFile != null -> {
-                    activity.contentResolver.openOutputStream(operation.destinationUri, "wt")?.use { out ->
-                        operation.tempFile.inputStream().use { it.copyTo(out) }
-                    }
-                    operation.tempFile.delete() // Clean up temp file
-                    clearPending(activity, operation.destinationUri)
+        return try {
+            val outputStream = contextResolver().openOutputStream(operation.destinationUri, "wt")
+            val isSuccess = when {
+                operation.data != null -> {
+                    outputStream?.use { it.write(operation.data) }
+                    true
                 }
+
                 operation.sourceUri != null -> {
-                    activity.contentResolver.openInputStream(operation.sourceUri)?.use { input ->
-                        activity.contentResolver.openOutputStream(operation.destinationUri, "wt")?.use { output ->
+                    contextResolver().openInputStream(operation.sourceUri)?.use { input ->
+                        outputStream?.use { output ->
                             input.copyTo(output)
                         }
                     }
-                    clearPending(activity, operation.destinationUri)
+                    true
                 }
-                else -> throw IOException("No data source provided")
+
+                else -> false
             }
-        }.onFailure { e ->
-            Log.e(TAG, "Error executing write operation: ${e.message}", e)
-            finalUri = null // Instructs plugin to throw an error back to Dart
+
+            if (isSuccess) {
+                clearPending(activity, operation.destinationUri)
+                Pair(operation.requestId, operation.destinationUri)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error completing pending write operation: ${e.message}", e)
+            null
         }
-        return Pair(operation.requestId, finalUri)
     }
 
-    fun cancelPendingWriteOperation(requestCode: Int): String? {
-        val operation = pendingWrites.remove(requestCode)
-        operation?.tempFile?.delete() // Cleanup unused temp file
-        return operation?.requestId
+    private fun contextResolver(): ContentResolver = activity.contentResolver
+
+    fun cancelPendingWriteOperation(requestCode: Int) {
+        pendingWrites.remove(requestCode)
+        Log.i(TAG, "Cancelled pending write operation with request code $requestCode.")
     }
 
     fun executePendingDeleteOperation(requestCode: Int): Pair<String, Boolean>? {
         val operation = pendingDeletes.remove(requestCode) ?: return null
-        val success = runCatching {
-            var deleted = activity.contentResolver.delete(operation.uri, null, null) > 0
-            if (!deleted) {
-                deleted = File(operation.uri.toString()).deleteRecursively()
-            }
-            deleted
-        }.getOrDefault(false)
-        return Pair(operation.requestId, success)
+        return try {
+            val rowsDeleted = activity.contentResolver.delete(operation.uri, null, null)
+            Pair(operation.requestId, rowsDeleted > 0)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error completing pending delete operation: ${e.message}", e)
+            null
+        }
     }
 
-    fun cancelPendingDeleteOperation(requestCode: Int): String? {
-        return pendingDeletes.remove(requestCode)?.requestId
+    fun cancelPendingDeleteOperation(requestCode: Int) {
+        pendingDeletes.remove(requestCode)
+        Log.i(TAG, "Cancelled pending delete operation with request code $requestCode.")
     }
 
-    // ────────────────────────────────────────────────
-    // PRIVATE HELPERS
-    // ────────────────────────────────────────────────
-    
     private fun clearPending(context: Context, uri: Uri) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                context.contentResolver.update(uri, values, null, null)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to clear IS_PENDING flag for $uri", e)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
+            context.contentResolver.update(uri, values, null, null)
         }
     }
 
     private fun getStorageCollection(context: Context, pathOrUri: String?): String? {
         if (pathOrUri == null) return null
-        val uri = resolveUriFromString(context, pathOrUri) ?: return null
-        val fileProviderAuthority = "${context.packageName}.fileprovider"
-
-        return when (uri.authority?.lowercase()) {
-            "media" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val mimeType = context.contentResolver.getType(uri)
-                getCollectionForMimeType(mimeType).toString()
-            } else {
-                val file = File(pathOrUri)
-                val mime = getMimeTypeFromFile(context, file)
-                mime?.let { getCollectionForMimeType(it).toString() }
-            }
-            fileProviderAuthority.lowercase() -> {
-                val file = File(pathOrUri)
-                val mime = getMimeTypeFromFile(context, file)
-                mime?.let { getCollectionForMimeType(it).toString() }
-            }
-            "com.android.externalstorage.documents" -> {
-                val path = parseDocumentUri(uri)
-                path?.let {
-                    val mime = getMimeTypeFromFile(context, File(it))
-                    mime?.let { getCollectionForMimeType(it).toString() }
-                }
-            }
-            else -> null
-        }
+        val cleanPath = pathOrUri.trim('/')
+        val rootSegment = cleanPath.substringBefore('/')
+        return DIRECTORY_COLLECTION[rootSegment]?.toString()
     }
 
     private fun resolveUriFromString(context: Context, pathOrUri: String): Uri? {
-        return if (pathOrUri.startsWith(CONTENT_URI_PREFIX)) {
-            Uri.parse(pathOrUri)
-        } else {
-            pathToUri(context, pathOrUri)
+        return try {
+            if (pathOrUri.startsWith(CONTENT_URI_PREFIX)) {
+                Uri.parse(pathOrUri)
+            } else {
+                val file = File(pathOrUri)
+                if (file.exists()) Uri.fromFile(file) else Uri.parse(pathOrUri)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to resolve URI from string: $pathOrUri", e)
+            null
         }
     }
 
     private fun parseDocumentUri(uri: Uri): String? {
         val docId = DocumentsContract.getDocumentId(uri)
-        val split = docId.split(":")
-
-        return if (split.size >= 2) {
-            val storageType = split[0]
-            val relativePath = split[1]
-
-            when (storageType) {
-                "primary" -> Environment.getExternalStorageDirectory().absolutePath + "/" + relativePath
-                "home" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath + "/" + relativePath
-                else -> "/storage/$storageType/$relativePath"
-            }
-        } else null
+        val split = docId.split(":").toTypedArray()
+        val type = split[0]
+        return if ("primary".equals(type, ignoreCase = true)) {
+            "${Environment.getExternalStorageDirectory()}/${split[1]}"
+        } else {
+            null
+        }
     }
 
     private fun validateRelativePath(relativePath: String): String? {
-        val key = relativePath.trim('/')
-        return MEDIA_DIRECTORIES[key]
+        val clean = relativePath.trim('/')
+        if (clean.isEmpty()) return null
+
+        val rootSegment = clean.substringBefore('/')
+        val remainingPath = clean.substringAfter('/', "")
+        val matchedBaseDir = MEDIA_DIRECTORIES[rootSegment]
+
+        return when {
+            matchedBaseDir != null -> {
+                if (remainingPath.isNotEmpty()) "$matchedBaseDir$remainingPath/" else matchedBaseDir
+            }
+
+            clean.startsWith("Download", ignoreCase = true) -> "$clean/"
+            else -> "Download/$clean/"
+        }
     }
 
     private fun doesEntryExist(context: Context, uri: Uri): Boolean {
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        var cursor: Cursor? = null
         return try {
-            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { cursor ->
-                cursor.moveToFirst()
-            } ?: false
+            cursor = context.contentResolver.query(uri, projection, null, null, null)
+            cursor != null && cursor.moveToFirst()
         } catch (e: Exception) {
-            Log.e(TAG, "Error querying for existing MediaStore entry at $uri", e)
+            Log.e(TAG, "Error checking if entry exists: ${e.message}", e)
             false
+        } finally {
+            cursor?.close()
         }
     }
 
     private fun getDetailsFromPath(context: Context, path: String): MediaDetails? {
         val file = File(path)
-        if (!file.exists()) return null
+        val displayName = getDisplayName(context, path) ?: file.name
+        val mimeType = getMimeTypeFromFile(context, file) ?: "*/*"
+        val relativePath = getRelativePath(context, path) ?: Environment.DIRECTORY_DOWNLOADS
 
-        val displayName = getDisplayName(context, path)
-        val mimeType = getMimeTypeFromFile(context, file)
-        val relativePath = getRelativePath(context, path)
-
-        if (displayName == null || mimeType == null || relativePath == null) return null
-        
-        return MediaDetails(displayName, mimeType, relativePath)
+        return MediaDetails(
+            displayName = displayName,
+            mimeType = mimeType,
+            relativePath = relativePath
+        )
     }
 
     private fun createNewMediaStoreEntry(context: Context, details: MediaDetails): Uri? {
-        return try {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, details.displayName)
-                put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, details.relativePath)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, details.displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, details.relativePath)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val collection = getCollectionForMimeType(details.mimeType)
+        }
+
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            details.relativePath.startsWith("Download", ignoreCase = true)
+        ) {
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        } else {
+            getCollectionForMimeType(details.mimeType)
+        }
+
+        return try {
             context.contentResolver.insert(collection, values)
         } catch (e: Exception) {
-            Log.e(TAG, "Error creating new MediaStore entry", e)
+            Log.e(TAG, "Error creating new MediaStore entry: ${e.message}", e)
             null
         }
     }
@@ -634,13 +713,16 @@ class AndroidMediaStore(private val activity: Activity) {
             Log.e(TAG, "Both pathOrUri and mediaDetails cannot be null.")
             return null
         }
-        pathOrUri?.let { pathString ->
-            resolveUriFromString(context, pathString)?.let { uri ->
-                if (doesEntryExist(context, uri)) return uri
+
+        pathOrUri?.let { path ->
+            resolveUriFromString(context, path)?.let { uri ->
+                if (doesEntryExist(context, uri)) {
+                    return uri
+                }
             }
         }
-        val detailsToCreate = mediaDetails ?: pathOrUri?.let { getDetailsFromPath(context, it) }
 
+        val detailsToCreate = mediaDetails ?: pathOrUri?.let { getDetailsFromPath(context, it) }
         if (detailsToCreate == null) {
             Log.e(TAG, "Could not determine media details needed for creation.")
             return null
@@ -657,74 +739,91 @@ class AndroidMediaStore(private val activity: Activity) {
         data: ByteArray? = null,
         sourceUri: Uri? = null
     ) {
-        val requestCode = nextRequestCode++
-        val tempFile = data?.let { bytes ->
-            val file = File(context.cacheDir, "pending_write_${System.currentTimeMillis()}")
-            file.writeBytes(bytes)
-            file
-        }
-        
-        pendingWrites[requestCode] = WriteOperation(requestId, destinationUri, tempFile, sourceUri)
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val pendingIntent = MediaStore.createWriteRequest(
+                context.contentResolver,
+                listOf(destinationUri)
+            )
+            val requestCode = nextRequestCode++
+            pendingWrites[requestCode] = WriteOperation(
+                requestId = requestId,
+                destinationUri = destinationUri,
+                data = data,
+                sourceUri = sourceUri
+            )
             try {
-                val pendingIntent = MediaStore.createWriteRequest(context.contentResolver, listOf(destinationUri))
-                activity.startIntentSenderForResult(pendingIntent.intentSender, requestCode, null, 0, 0, 0, null)
-            } catch (ex: Exception) {
-                pendingWrites.remove(requestCode)
-                tempFile?.delete()
-                throw ex
+                activity.startIntentSenderForResult(
+                    pendingIntent.intentSender,
+                    requestCode,
+                    null,
+                    0,
+                    0,
+                    0
+                )
+            } catch (intentException: IntentSender.SendIntentException) {
+                Log.e(TAG, "Failed to start intent sender for write request", intentException)
             }
-        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-            val rse = e as? RecoverableSecurityException
-            if (rse != null) {
-                try {
-                    activity.startIntentSenderForResult(rse.userAction.actionIntent.intentSender, requestCode, null, 0, 0, 0, null)
-                } catch (ex: Exception) {
-                    pendingWrites.remove(requestCode)
-                    tempFile?.delete()
-                    throw ex
-                }
-            } else {
-                pendingWrites.remove(requestCode)
-                tempFile?.delete()
-                throw e
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+            e is android.app.RecoverableSecurityException
+        ) {
+            val intentSender = e.userAction.actionIntent.intentSender
+            val requestCode = nextRequestCode++
+            pendingWrites[requestCode] = WriteOperation(
+                requestId = requestId,
+                destinationUri = destinationUri,
+                data = data,
+                sourceUri = sourceUri
+            )
+            try {
+                activity.startIntentSenderForResult(
+                    intentSender,
+                    requestCode,
+                    null,
+                    0,
+                    0,
+                    0
+                )
+            } catch (intentException: IntentSender.SendIntentException) {
+                Log.e(TAG, "Failed to start intent sender for write request", intentException)
             }
         } else {
-            pendingWrites.remove(requestCode)
-            tempFile?.delete()
+            Log.e(TAG, "SecurityException not recoverable or SDK version not supported", e)
             throw e
         }
     }
 
     private fun createDeleteRequest(context: Context, requestId: String, uri: Uri) {
-        val requestCode = nextRequestCode++
-        pendingDeletes[requestCode] = DeleteOperation(requestId, uri)
-        val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
-        activity.startIntentSenderForResult(
-            pendingIntent.intentSender,
-            requestCode,
-            null, 0, 0, 0, null
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+            val requestCode = nextRequestCode++
+            pendingDeletes[requestCode] = DeleteOperation(requestId, uri)
+            activity.startIntentSenderForResult(
+                pendingIntent.intentSender,
+                requestCode,
+                null,
+                0,
+                0,
+                0
+            )
+        }
     }
 
     private fun getMimeTypeFromFile(context: Context, file: File): String? {
-        val uri = Uri.fromFile(file)
-        val type = context.contentResolver.getType(uri)
-        if (!type.isNullOrEmpty()) return type
-        val ext = file.extension.lowercase()
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        val extension = file.extension.lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "*/*"
     }
 
     private fun getMimeTypeFromBytes(data: ByteArray): String? {
         return try {
-            val input = data.inputStream()
-            input.mark(0)
-            val mime = URLConnection.guessContentTypeFromStream(input)
-            input.reset()
-            mime
+            val tempFile = File.createTempFile("temp", null).apply {
+                writeBytes(data)
+            }
+            val mimeType = MimeTypeMap.getFileExtensionFromUrl(tempFile.toURI().toString())
+            tempFile.delete()
+            mimeType ?: "*/*"
         } catch (e: Exception) {
-            null
+            Log.e(TAG, "Failed to determine MIME type from bytes: ${e.message}", e)
+            "*/*"
         }
     }
 
@@ -738,10 +837,6 @@ class AndroidMediaStore(private val activity: Activity) {
             mimeType.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             mimeType.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             mimeType.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            mimeType.startsWith("text/") -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            mimeType == "application/pdf" -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            mimeType == "application/zip" -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            mimeType.startsWith("application/") -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
             else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
         }
     }
@@ -751,52 +846,32 @@ class AndroidMediaStore(private val activity: Activity) {
             mimeType.startsWith("image/") -> Environment.DIRECTORY_PICTURES
             mimeType.startsWith("video/") -> Environment.DIRECTORY_MOVIES
             mimeType.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
-            mimeType.startsWith("text/") -> Environment.DIRECTORY_DOCUMENTS
-            mimeType == "application/pdf" -> Environment.DIRECTORY_DOCUMENTS
-            mimeType == "application/zip" -> Environment.DIRECTORY_DOWNLOADS
-            mimeType.startsWith("application/") -> Environment.DIRECTORY_DOWNLOADS
+            mimeType.startsWith("text/") || mimeType == "application/pdf" -> Environment.DIRECTORY_DOCUMENTS
             else -> Environment.DIRECTORY_DOWNLOADS
         }
     }
 
     private fun getRelativePath(context: Context, pathOrUri: String): String? {
-        val uri = resolveUriFromString(context, pathOrUri)
-        return uri?.let {
-            when {
-                uri.authority == "media" -> {
-                    activity.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val index = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-                            if (index != -1) cursor.getString(index) else null
-                        } else null
-                    }
-                }
-                else -> {
-                    val mime = getMimeTypeFromFile(context, File(pathOrUri))
-                    mime?.let { mimeType -> getRelativeForMimeType(mimeType) }
-                }
-            }
+        val file = File(pathOrUri)
+        val parent = file.parentFile
+        val root = Environment.getExternalStorageDirectory().path
+
+        return if (parent != null && parent.path.startsWith(root)) {
+            val relative = parent.path.removePrefix(root).trim('/')
+            if (relative.isNotEmpty()) "$relative/" else null
+        } else {
+            null
         }
     }
 
     private fun getDisplayName(context: Context, pathOrUri: String): String? {
-        val fullName: String? = if (pathOrUri.startsWith(CONTENT_URI_PREFIX)) {
-            try {
-                context.contentResolver.query(
-                    Uri.parse(pathOrUri),
-                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
-                    null, null, null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not get display name from URI, falling back to path parsing.", e)
-                Uri.parse(pathOrUri).path?.let { File(it).name }
-            }
-        } else {
-            File(pathOrUri).name
+        return try {
+            val uri = Uri.parse(pathOrUri)
+            val path = uri.path ?: pathOrUri
+            File(path).nameWithoutExtension
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to get display name: ${e.message}", e)
+            null
         }
-
-        return fullName?.let { File(it).nameWithoutExtension }
     }
 }
